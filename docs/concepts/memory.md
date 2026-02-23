@@ -109,6 +109,71 @@ Defaults:
 - Local mode uses node-llama-cpp and may require `pnpm approve-builds`.
 - Uses sqlite-vec (when available) to accelerate vector search inside SQLite.
 
+## Fact checking and conflicting memories
+
+Short answer: **OpenClaw does not automatically verify whether a user-stated fact is true**
+before storing or recalling it.
+
+What actually happens in the default stack (`memory-core`):
+
+1. Memory is stored as workspace Markdown (`MEMORY.md`, `memory/*.md`).
+2. The memory indexer chunks and embeds that text for retrieval.
+3. `memory_search` returns semantically relevant snippets with paths/lines.
+4. The agent decides how to synthesize those snippets in the final answer.
+
+There is no built-in factual validator that checks external truth and no
+automatic conflict-resolution rule like “always keep the newest preference.”
+
+### Conflict example (like → dislike)
+
+Suppose memory contains:
+
+- `memory/2026-02-10.md`: “User likes cars.”
+- `memory/2026-02-18.md`: “User no longer likes cars.”
+
+If the query is “what does the user like?”, `memory_search` may return one or
+both snippets, depending on semantic similarity, scoring thresholds, and ranking.
+OpenClaw does not rewrite or delete the older statement by default.
+
+So in conflict cases, behavior is:
+
+- **Storage layer**: append/update files as written by user/agent; no contradiction check.
+- **Retrieval layer**: ranked snippet recall (hybrid vector + keyword; optional temporal decay).
+- **Reasoning layer**: model should resolve contradiction in its response, preferably by citing both
+  snippets and preferring explicit newer evidence when available.
+
+If you need deterministic conflict handling (for example “latest preference wins”),
+implement it in your memory-writing policy (overwrite/normalize canonical entries)
+or add custom plugin logic that updates/removes superseded facts.
+
+### End-to-end sequence (default `memory-core`)
+
+```text
++--------+            +------------------+            +------------------+
+| User   |            | OpenClaw Agent   |            | Memory Index     |
++--------+            +------------------+            +------------------+
+    |                           |                               |
+    |  "I like cars"            |                               |
+    |-------------------------->|                               |
+    |                           | write to memory/*.md          |
+    |                           |------------------------------>|
+    |                           |                               | chunk + embed + index
+    |                           |                               |
+    |  "I don't like cars"      |                               |
+    |-------------------------->|                               |
+    |                           | write newer note              |
+    |                           |------------------------------>|
+    |                           |                               | chunk + embed + index
+    |                           |                               |
+    |  "Does user like cars?"   |                               |
+    |-------------------------->| memory_search(query)          |
+    |                           |------------------------------>|
+    |                           |<------------------------------|
+    |                           | ranked snippets (possibly both)
+    |                           |
+    |<--------------------------| final answer resolves conflict
+```
+
 Remote embeddings **require** an API key for the embedding provider. OpenClaw
 resolves keys from auth profiles, `models.providers.*.apiKey`, or environment
 variables. Codex OAuth only covers chat/completions and does **not** satisfy
